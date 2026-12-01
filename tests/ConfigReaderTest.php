@@ -1,0 +1,116 @@
+<?php
+
+declare(strict_types=1);
+
+namespace kim\present\configreader\tests;
+
+use kim\present\configreader\ConfigReader;
+use PHPUnit\Framework\TestCase;
+use pocketmine\item\VanillaItems;
+
+final class ConfigReaderTest extends TestCase{
+
+    public function testMissingValueUsesDefaultSilently() : void{
+        $reader = ConfigReader::fromArray(["empty" => null]);
+        self::assertSame(5, $reader->int("missing", 5));
+        self::assertSame(1.5, $reader->float("empty", 1.5));
+        self::assertTrue($reader->bool("missing", true));
+        self::assertSame("a", $reader->string("missing", "a"));
+        self::assertSame([], $reader->getWarnings());
+    }
+
+    public function testInt() : void{
+        $reader = ConfigReader::fromArray(["a" => 3, "b" => "7", "c" => 4.0, "d" => 1.5, "e" => "x", "f" => -5, "g" => 500]);
+        self::assertSame(3, $reader->int("a", 0));
+        self::assertSame(7, $reader->int("b", 0));
+        self::assertSame(4, $reader->int("c", 0));
+        self::assertSame(0, $reader->int("d", 0));
+        self::assertSame(0, $reader->int("e", 0));
+        self::assertSame(0, $reader->int("f", 1, min: 0));
+        self::assertSame(100, $reader->int("g", 1, max: 100));
+        self::assertSame([
+            "'d' must be an integer, using the default value (0)",
+            "'e' must be an integer, using the default value (0)",
+            "'f' must be at least 0, using 0",
+            "'g' must be at most 100, using 100"
+        ], $reader->getWarnings());
+    }
+
+    public function testFloat() : void{
+        $reader = ConfigReader::fromArray(["a" => 2, "b" => "0.5", "c" => [], "d" => 2.5]);
+        self::assertSame(2.0, $reader->float("a", 0.0));
+        self::assertSame(0.5, $reader->float("b", 0.0));
+        self::assertSame(1.0, $reader->float("c", 1.0));
+        self::assertSame(1.0, $reader->float("d", 0.0, 0.0, 1.0));
+        self::assertCount(2, $reader->getWarnings());
+    }
+
+    public function testSecondsToTicks() : void{
+        self::assertSame(5, ConfigReader::secondsToTicks(0.25));
+        self::assertSame(3, ConfigReader::secondsToTicks(0.15));
+        self::assertSame(1, ConfigReader::secondsToTicks(0.01));
+        self::assertSame(6000, ConfigReader::secondsToTicks(300));
+        $this->expectException(\InvalidArgumentException::class);
+        ConfigReader::secondsToTicks(INF);
+    }
+
+    public function testTicks() : void{
+        $reader = ConfigReader::fromArray(["a" => 0.25, "b" => -1, "c" => 3600, "d" => "slow"]);
+        self::assertSame(5, $reader->ticks("a", 1));
+        self::assertSame(1, $reader->ticks("b", 1, min: 1));
+        self::assertSame(0x7fff, $reader->ticks("c", 1, max: 0x7fff));
+        self::assertSame(20, $reader->ticks("d", 1));
+        self::assertSame(20, $reader->ticks("missing", 1));
+        self::assertCount(3, $reader->getWarnings());
+    }
+
+    public function testBool() : void{
+        $reader = ConfigReader::fromArray(["a" => false, "b" => "Yes", "c" => "off", "d" => 1]);
+        self::assertFalse($reader->bool("a", true));
+        self::assertTrue($reader->bool("b", false));
+        self::assertFalse($reader->bool("c", true));
+        self::assertTrue($reader->bool("d", true));
+        self::assertSame(["'d' must be true or false, using the default value (true)"], $reader->getWarnings());
+    }
+
+    public function testStringAndChoice() : void{
+        $reader = ConfigReader::fromArray(["a" => "eng", "b" => "", "c" => 10, "d" => "KOR", "e" => "jpn"]);
+        self::assertSame("eng", $reader->string("a", "x"));
+        self::assertSame("x", $reader->string("b", "x"));
+        self::assertSame("", $reader->string("b", "x", allowEmpty: true));
+        self::assertSame("10", $reader->string("c", "x"));
+        self::assertSame("kor", $reader->choice("d", ["eng", "kor"], "eng"));
+        self::assertSame("eng", $reader->choice("e", ["eng", "kor"], "eng"));
+        self::assertCount(2, $reader->getWarnings());
+    }
+
+    public function testStringList() : void{
+        $reader = ConfigReader::fromArray(["a" => ["cl", 1, [], ""], "b" => "one", "c" => 5]);
+        self::assertSame(["cl", "1"], $reader->stringList("a"));
+        self::assertSame(["one"], $reader->stringList("b"));
+        self::assertSame(["x"], $reader->stringList("c", ["x"]));
+        self::assertCount(3, $reader->getWarnings());
+    }
+
+    public function testSectionSharesWarningsAndPrefixesKeys() : void{
+        $reader = ConfigReader::fromArray(["command" => ["children" => ["list" => ["name" => []]]], "bad" => 1]);
+        $list = $reader->section("command")->section("children")->section("list");
+        self::assertSame("command.children.list", $list->getPath());
+        self::assertSame("List", $list->string("name", "List"));
+        self::assertSame([], $reader->section("bad")->getKeys());
+        self::assertSame(["list"], $reader->section("command")->section("children")->getKeys());
+        self::assertSame([
+            "'command.children.list.name' must be a string, using the default value \"List\"",
+            "'bad' must be a section of keys and values, ignoring it"
+        ], $reader->getWarnings());
+    }
+
+    public function testItem() : void{
+        $reader = ConfigReader::fromArray(["a" => "minecraft:torch", "b" => "not_an_item", "c" => ["torch", "nope", "diamond"]]);
+        self::assertTrue(VanillaItems::DIAMOND()->equals(ConfigReader::parseItem("diamond") ?? VanillaItems::AIR()));
+        self::assertSame("Torch", $reader->item("a")?->getVanillaName());
+        self::assertNull($reader->item("b"));
+        self::assertCount(2, $reader->itemList("c"));
+        self::assertCount(2, $reader->getWarnings());
+    }
+}
