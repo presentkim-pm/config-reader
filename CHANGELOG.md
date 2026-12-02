@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 (2026-12-02)
 
 ### ✨ Features
 - `item()`, `itemList()` and `parseItem()` read an SNBT compound of
