@@ -102,14 +102,22 @@ All classes are in `kim\present\configreader`.
 | `string(key, string $default, bool $allowEmpty = false) : string`      | String, also from numbers                                                      |
 | `choice(key, array $choices, string $default) : string`                | One of the choices, ignoring case                                              |
 | `stringList(key, array $default = [], bool $allowEmpty = false)`       | List of strings, invalid entries skipped                                       |
-| `item(key, ?Item $default = null) : ?Item`                             | Item from its name (`torch`, `minecraft:torch` or legacy `50:0`)               |
+| `item(key, ?Item $default = null) : ?Item`                             | Item from its name (`torch`, `minecraft:torch`, legacy `50:0`) or SNBT         |
 | `itemList(key) : list<Item>`                                           | Items from a list of names, invalid names skipped                              |
 | `section(key) : ConfigReader`                                          | Reader of a nested section, sharing the warnings                               |
 | `has(key)`, `get(key)`, `getKeys()`, `getAll()`                        | Raw access, e.g. to iterate a map of item names                                |
 | `warn(key, string $message)`                                           | Adds your own warning about a value, with the full key                         |
 | `getWarnings() : list<string>`, `logWarnings(\Logger $logger)`         | The warnings so far; `logWarnings()` logs and clears them                      |
 | `ConfigReader::secondsToTicks(float $seconds) : int`                   | Seconds to ticks, rounded up so a positive time is never 0 ticks               |
-| `ConfigReader::parseItem(string $name) : ?Item`                        | Item from its name, `null` if there is none                                    |
+| `ConfigReader::parseItem(string $name) : ?Item`                        | Item from its name or SNBT, `null` if there is none                            |
+
+An item value that starts with `{` is read as SNBT with
+[`SnbtItemSerializer`](https://github.com/presentkim-pm/item-serialize-utils), so the count, custom name, lore and
+enchantments of the item can be written in the config too:
+
+```yaml
+reward: '{Name:"minecraft:diamond_sword",Count:1b,tag:{display:{Name:"Excalibur"}}}'
+```
 
 Example of a map of item names, with a warning of your own:
 
