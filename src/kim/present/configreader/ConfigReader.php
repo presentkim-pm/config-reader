@@ -27,6 +27,8 @@ declare(strict_types=1);
 
 namespace kim\present\configreader;
 
+use kim\present\utils\itemserialize\SnbtItemSerializer;
+use pocketmine\data\SavedDataLoadingException;
 use pocketmine\item\Item;
 use pocketmine\item\LegacyStringToItemParser;
 use pocketmine\item\LegacyStringToItemParserException;
@@ -88,14 +90,23 @@ final class ConfigReader{
     }
 
     /**
-     * Parses an item from its name, like "torch" or "minecraft:torch", or a legacy "id:meta" name.
+     * Parses an item from its name, like "torch" or "minecraft:torch", a legacy "id:meta" name,
+     * or an SNBT compound of {@see SnbtItemSerializer}, like `{Name:"minecraft:diamond_sword",Count:1b}`,
+     * which keeps the count, custom name, lore and enchantments of the item.
      *
-     * @return Item|null null if no item has the name
+     * @return Item|null null if no item has the name, or the SNBT is not a valid item
      */
     public static function parseItem(string $name) : ?Item{
         $name = trim($name);
         if($name === ""){
             return null;
+        }
+        if(str_starts_with($name, "{")){
+            try{
+                return SnbtItemSerializer::deserialize($name);
+            }catch(SavedDataLoadingException){
+                return null;
+            }
         }
         try{
             return StringToItemParser::getInstance()->parse($name) ?? LegacyStringToItemParser::getInstance()->parse($name);

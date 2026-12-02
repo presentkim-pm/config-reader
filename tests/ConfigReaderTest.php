@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace kim\present\configreader\tests;
 
 use kim\present\configreader\ConfigReader;
+use kim\present\utils\itemserialize\SnbtItemSerializer;
 use PHPUnit\Framework\TestCase;
 use pocketmine\item\VanillaItems;
 
@@ -111,6 +112,23 @@ final class ConfigReaderTest extends TestCase{
         self::assertSame("Torch", $reader->item("a")?->getVanillaName());
         self::assertNull($reader->item("b"));
         self::assertCount(2, $reader->itemList("c"));
+        self::assertCount(2, $reader->getWarnings());
+    }
+
+    public function testSnbtItem() : void{
+        $sword = VanillaItems::DIAMOND_SWORD()->setCustomName("Excalibur");
+        $reader = ConfigReader::fromArray([
+            "a" => SnbtItemSerializer::serialize($sword),
+            "b" => "{Name:",
+            "c" => [SnbtItemSerializer::serialize(VanillaItems::APPLE()->setCount(3)), "{oops}"]
+        ]);
+        $item = $reader->item("a");
+        self::assertNotNull($item);
+        self::assertTrue($sword->equalsExact($item));
+        self::assertNull($reader->item("b"));
+        $items = $reader->itemList("c");
+        self::assertCount(1, $items);
+        self::assertSame(3, $items[0]->getCount());
         self::assertCount(2, $reader->getWarnings());
     }
 }
