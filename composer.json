@@ -5,7 +5,8 @@
   "license": "MIT",
   "require": {
     "php": "^8.4",
-    "pocketmine/pocketmine-mp": "^5.0"
+    "pocketmine/pocketmine-mp": "^5.0",
+    "presentkim/item-serialize-utils": "^4.1"
   },
   "require-dev": {
     "axolotl-pm/pocketmine-mp": "^5.51",
