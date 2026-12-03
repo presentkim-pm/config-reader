@@ -131,4 +131,66 @@ final class ConfigReaderTest extends TestCase{
         self::assertSame(3, $items[0]->getCount());
         self::assertCount(2, $reader->getWarnings());
     }
+
+    public function testToEnvName() : void{
+        self::assertSame("COMMAND_MAXCOUNT", ConfigReader::toEnvName("command.max-count"));
+        self::assertSame("UPDATEDELAY", ConfigReader::toEnvName("update-delay"));
+        self::assertSame("INVENTORY_MONITOR", ConfigReader::toEnvName("Inventory Monitor"));
+        self::assertSame("MY_PLUGIN", ConfigReader::toEnvName("my_plugin"));
+    }
+
+    public function testEnvIsReadBeforeConfig() : void{
+        $reader = ConfigReader::fromArray([
+            "update-delay" => 0.25,
+            "max-commands" => 100,
+            "command" => ["name" => "chunkloader", "aliases" => ["cl"]],
+            "enabled" => false
+        ])->withEnv("ChunkLoader", [
+            "CHUNKLOADER_UPDATEDELAY" => "1.5",
+            "CHUNKLOADER_COMMAND_NAME" => "loader",
+            "CHUNKLOADER_COMMAND_ALIASES" => "a, b",
+            "CHUNKLOADER_ENABLED" => "yes",
+            "CHUNKLOADER_EXTRA" => "7",
+            "OTHER_MAXCOMMANDS" => "1",
+            "MAXCOMMANDS" => "2"
+        ]);
+        self::assertSame(30, $reader->ticks("update-delay", 0.25));
+        self::assertSame(100, $reader->int("max-commands", 0));
+        self::assertTrue($reader->bool("enabled", false));
+        self::assertSame(7, $reader->int("extra", 0));
+        self::assertTrue($reader->has("extra"));
+        $command = $reader->section("command");
+        self::assertSame("CHUNKLOADER_COMMAND_NAME", $command->getEnvName("name"));
+        self::assertSame("loader", $command->string("name", "chunkloader"));
+        self::assertSame(["a", "b"], $command->stringList("aliases"));
+        self::assertSame("chunkloader", $command->getAll()["name"]);
+        self::assertSame([], $reader->getWarnings());
+    }
+
+    public function testEnvListAndWarnings() : void{
+        $reader = ConfigReader::fromArray(["a" => ["x"], "n" => 1])->withEnv("p", [
+            "P_A" => '["{Name:\"minecraft:apple\",Count:1b}", "torch"]',
+            "P_B" => "",
+            "P_C" => "[oops",
+            "P_N" => "many",
+            "P_I" => "apple, torch"
+        ]);
+        self::assertSame(['{Name:"minecraft:apple",Count:1b}', "torch"], $reader->stringList("a"));
+        self::assertCount(2, $reader->itemList("i"));
+        self::assertSame([], $reader->stringList("b", ["x"]));
+        self::assertSame(["d"], $reader->stringList("c", ["d"]));
+        self::assertSame(1, $reader->int("n", 1));
+        self::assertSame([
+            "'c' (environment variable P_C) must be a JSON array or values separated with commas, using the default value",
+            "'n' (environment variable P_N) must be an integer, using the default value (1)"
+        ], $reader->getWarnings());
+    }
+
+    public function testEnvIsNotReadWithoutPrefix() : void{
+        $reader = ConfigReader::fromArray(["path" => "a"]);
+        self::assertNull($reader->getEnvName("path"));
+        self::assertSame("a", $reader->string("path", "x"));
+        $this->expectException(\InvalidArgumentException::class);
+        $reader->withEnv("-");
+    }
 }

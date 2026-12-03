@@ -33,6 +33,7 @@ use pocketmine\item\Item;
 use pocketmine\item\LegacyStringToItemParser;
 use pocketmine\item\LegacyStringToItemParserException;
 use pocketmine\item\StringToItemParser;
+use pocketmine\plugin\PluginBase;
 use pocketmine\utils\Config;
 
 /**
@@ -42,24 +43,43 @@ use pocketmine\utils\Config;
  * and a value out of range is clamped into the range, each with a warning that names the full key of the value.
  * Sections made with {@see ConfigReader::section()} share the warnings of the reader they come from, so the
  * warnings of a whole config can be logged at once with {@see ConfigReader::logWarnings()}.
+ *
+ * A reader made with {@see ConfigReader::fromPlugin()} or {@see ConfigReader::withEnv()} reads environment variables
+ * before the config, like the relaxed binding of Spring Boot: the value of "command.max-count" of a plugin named
+ * "ChunkLoader" is read from CHUNKLOADER_COMMAND_MAXCOUNT first, so servers that share a config (like Docker
+ * containers of a scale-out) can change a value without changing the file.
  */
 final class ConfigReader{
 
     public const int TICKS_PER_SECOND = 20;
 
     /**
-     * @param array<array-key, mixed>   $data
-     * @param \ArrayObject<int, string> $warnings
+     * @param array<array-key, mixed>      $data
+     * @param \ArrayObject<int, string>    $warnings
+     * @param string|null                  $envPrefix the environment variable prefix, null to not read the environment
+     * @param array<string, string>|null   $env       the environment variables, null to read them with getenv()
      */
     private function __construct(
         private readonly array $data,
         private readonly string $path,
-        private readonly \ArrayObject $warnings
+        private readonly \ArrayObject $warnings,
+        private readonly ?string $envPrefix = null,
+        private readonly ?array $env = null
     ){}
 
     /** Creates a reader of all the values of the given config. */
     public static function fromConfig(Config $config) : self{
         return self::fromArray($config->getAll());
+    }
+
+    /**
+     * Creates a reader of the config of the given plugin, which reads environment variables named after the plugin
+     * before the config, like CHUNKLOADER_UPDATEDELAY for "update-delay" of ChunkLoader. See {@see ConfigReader::withEnv()}.
+     *
+     * @param string|null $envPrefix the environment variable prefix, null for the name of the plugin
+     */
+    public static function fromPlugin(PluginBase $plugin, ?string $envPrefix = null) : self{
+        return self::fromConfig($plugin->getConfig())->withEnv($envPrefix ?? $plugin->getName());
     }
 
     /**
@@ -115,6 +135,44 @@ final class ConfigReader{
         }
     }
 
+    /**
+     * Returns a reader of the same values that reads environment variables before them, sharing the warnings.
+     *
+     * The variable of a key is the prefix and the full key joined with "_" and converted with
+     * {@see ConfigReader::toEnvName()}, so "command.max-count" with prefix "ChunkLoader" is CHUNKLOADER_COMMAND_MAXCOUNT.
+     * Values of lists are separated with commas, or a JSON array when an entry has a comma (like SNBT items).
+     *
+     * @param string                     $prefix the prefix of the variables, like the name of the plugin, so the
+     *                                           variables of plugins (and the system, like PATH) never collide
+     * @param array<string, string>|null $env    the variables, null to read them with getenv() (for tests)
+     *
+     * @throws \InvalidArgumentException if the prefix is empty
+     */
+    public function withEnv(string $prefix, ?array $env = null) : self{
+        $prefix = self::toEnvName($prefix);
+        if($prefix === ""){
+            throw new \InvalidArgumentException("Environment variable prefix must not be empty");
+        }
+        return new self($this->data, $this->path, $this->warnings, $prefix, $env);
+    }
+
+    /**
+     * Converts a key to the form of an environment variable name, like Spring Boot: "." and other characters that are
+     * not letters, digits or "_" become "_", "-" is removed, and letters are uppercased.
+     * "command.max-count" becomes "COMMAND_MAXCOUNT".
+     */
+    public static function toEnvName(string $key) : string{
+        return strtoupper((string) preg_replace('/[^A-Za-z0-9_]/', "_", str_replace("-", "", $key)));
+    }
+
+    /**
+     * Returns the name of the environment variable of the given key, null if this reader does not read the
+     * environment.
+     */
+    public function getEnvName(string $key) : ?string{
+        return $this->envPrefix === null ? null : $this->envPrefix . "_" . self::toEnvName($this->getFullKey($key));
+    }
+
     /** Returns the key of this reader in the whole config, "" for the root. */
     public function getPath() : string{
         return $this->path;
@@ -125,18 +183,34 @@ final class ConfigReader{
         return $this->path === "" ? $key : $this->path . "." . $key;
     }
 
-    /** Returns whether the given key has a value that is not null. */
+    /** Returns whether the given key has a value that is not null, in the environment or the config. */
     public function has(string $key) : bool{
-        return isset($this->data[$key]);
+        return $this->getEnv($key) !== null || isset($this->data[$key]);
     }
 
-    /** Returns the raw value of the given key, null if it has none. */
+    /** Returns the raw value of the given key, from the environment first, null if it has none. */
     public function get(string $key) : mixed{
-        return $this->data[$key] ?? null;
+        return $this->getEnv($key) ?? $this->data[$key] ?? null;
     }
 
     /**
-     * Returns the keys of this reader, in the order of the config.
+     * Returns the value of the environment variable of the given key, null if it is not set or this reader does not
+     * read the environment.
+     */
+    public function getEnv(string $key) : ?string{
+        $name = $this->getEnvName($key);
+        if($name === null){
+            return null;
+        }
+        if($this->env !== null){
+            return $this->env[$name] ?? null;
+        }
+        $value = getenv($name);
+        return is_string($value) ? $value : null;
+    }
+
+    /**
+     * Returns the keys of this reader, in the order of the config. Environment variables do not add keys.
      *
      * @return list<string>
      */
@@ -145,7 +219,7 @@ final class ConfigReader{
     }
 
     /**
-     * Returns all the raw values of this reader.
+     * Returns all the raw values of the config of this reader, without the environment variables.
      *
      * @return array<array-key, mixed>
      */
@@ -156,13 +230,14 @@ final class ConfigReader{
     /**
      * Returns a reader of the section (map) of the given key, sharing the warnings of this reader.
      * A missing section is empty, and a value that is not a section is empty with a warning.
+     * The section reads the environment if this reader does, but a section itself is never read from it.
      */
     public function section(string $key) : self{
-        $value = $this->get($key);
+        $value = $this->data[$key] ?? null;
         if($value !== null && !is_array($value)){
             $this->warn($key, "must be a section of keys and values, ignoring it");
         }
-        return new self(is_array($value) ? $value : [], $this->getFullKey($key), $this->warnings);
+        return new self(is_array($value) ? $value : [], $this->getFullKey($key), $this->warnings, $this->envPrefix, $this->env);
     }
 
     /**
@@ -299,13 +374,15 @@ final class ConfigReader{
     /**
      * Reads a list of strings. Integers and floats are accepted as their string form, and other entries are skipped
      * with a warning. A single string is accepted as a list of it.
+     * An environment variable is a list separated with commas ("a, b"), or a JSON array (`["a", "b"]`).
      *
      * @param list<string> $default
      *
      * @return list<string>
      */
     public function stringList(string $key, array $default = [], bool $allowEmpty = false) : array{
-        $value = $this->get($key);
+        $env = $this->getEnv($key);
+        $value = $env !== null ? $this->parseEnvList($key, $env) : ($this->data[$key] ?? null);
         if($value === null){
             return $default;
         }
@@ -372,7 +449,8 @@ final class ConfigReader{
      * @param string $message the message after the key, like "must be an even number"
      */
     public function warn(string $key, string $message) : void{
-        $this->warnings[] = "'" . $this->getFullKey($key) . "' " . $message;
+        $source = $this->getEnv($key) !== null ? " (environment variable " . $this->getEnvName($key) . ")" : "";
+        $this->warnings[] = "'" . $this->getFullKey($key) . "'" . $source . " " . $message;
     }
 
     /**
@@ -390,6 +468,24 @@ final class ConfigReader{
             $logger->warning($warning);
         }
         $this->warnings->exchangeArray([]);
+    }
+
+    /**
+     * Parses a list from an environment variable: a JSON array if it starts with "[", otherwise separated with commas.
+     *
+     * @return array<array-key, mixed>|null null if the JSON is not an array, with a warning
+     */
+    private function parseEnvList(string $key, string $value) : ?array{
+        $value = trim($value);
+        if(str_starts_with($value, "[")){
+            $list = json_decode($value, true);
+            if(!is_array($list)){
+                $this->warn($key, "must be a JSON array or values separated with commas, using the default value");
+                return null;
+            }
+            return $list;
+        }
+        return $value === "" ? [] : array_map(trim(...), explode(",", $value));
     }
 
     /**
