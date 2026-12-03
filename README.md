@@ -117,35 +117,59 @@ services:
 
 - The plugin name prefix keeps the variables of plugins apart, and away from system variables like `PATH`.
   Pass your own prefix with `fromPlugin($this, "MY_PREFIX")` or `withEnv("MY_PREFIX")` if two plugins share a name.
-- Values are strings, read with the same rules as the config: `"1.5"` is a number, `"yes"`/`"off"` are booleans.
-- A list is separated with commas (`"cl, loader"`), or a JSON array when an entry has a comma, like an SNBT item
+  A prefix must have a letter or digit and only ASCII characters.
+- Values are strings, read with the same rules as the config: `"1.5"` is a number, `"yes"`/`"off"`/`"1"`/`"0"` are
+  booleans. A variable set to an empty string (`FOO=`) is set, to an empty value.
+- A list is separated with commas (`"cl, loader"`), or a JSON array when an entry has a comma, like an SNBT item or SQL
   (`'["{Name:\"minecraft:apple\",Count:3b}", "torch"]'`). An empty variable is an empty list.
 - A bad value falls back to the default like a bad config value, and the warning names the variable:
   `'update-delay' (environment variable CHUNKLOADER_UPDATEDELAY) must be a number, ...`
+- `logWarnings()` also logs each variable that was applied, by name and never by value:
+  `'update-delay' is set by environment variable CHUNKLOADER_UPDATEDELAY`. `getAppliedEnv()` returns them.
 - Variables override values; they do not add keys to `getKeys()`, are not in `getAll()`, and cannot replace a whole
   `section()`. Read single values of a map with the key, like `$section->int($name, 0)`.
+- Keys with characters other than ASCII (like `상점`) are never read from the environment, since their names would
+  collide. Names can still collide like in Spring Boot: `max-count` and `maxcount`, or `a.b` and `a_b`, have the same
+  variable, so avoid such keys side by side.
 - `fromConfig()` and `fromArray()` do not read the environment, so existing plugins behave the same until they move
   to `fromPlugin()`.
-- A variable ending in `_FILE` is read from the file it names (without the trailing line break), like
+- A variable ending in `_FILE` is read from the file it names (without the trailing line break, at most 1 MiB), like
   [Docker secrets](https://docs.docker.com/engine/swarm/secrets/): `CHUNKLOADER_COMMAND_NAME_FILE=/run/secrets/name`.
-  The plain variable wins if both are set.
+  If the file cannot be read, reading the value throws a `RuntimeException`, so a missing secret stops the plugin
+  instead of silently using another password. The plain variable wins (with a warning) if both are set.
 
 ### Shared sections (libdb, libasynql)
 
 A section that many plugins have, like the `database:` section of [libdb](https://github.com/presentkim-pm/libdb), can
-be configured **once for all plugins** with a shared prefix. `withSharedEnv()` adds variables named after the key
-**inside** the section, read after the variables of the plugin and before the config. `resolve()` returns the section
-as an array with the variables applied, converted to the types of the config values, so a strict library gets `3306`
-and not `"3306"`:
+be configured **once for all plugins** with a shared prefix. `withSharedEnv()` on the **section** adds variables named
+after the key inside the section, read after the variables of the plugin and before the config. `resolve()` returns
+the section as an array with the variables applied, converted to the types of the values, so a strict library gets
+`3306` and not `"3306"`:
 
 ```php
-$database = ConfigReader::fromPlugin($this)->section("database")->withSharedEnv("LIBDB")->resolve();
+$reader = ConfigReader::fromPlugin($this);
+$database = $reader->section("database")->withSharedEnv("LIBDB")->resolve(self::DEFAULT_DATABASE_CONFIG);
+$reader->logWarnings($this->getLogger());          // before create(), so the warnings are logged even if it throws
 $this->db = Database::create($this, $database);
-$reader->logWarnings($this->getLogger());
+```
+
+`resolve()` can only set keys that the config has, and an old `config.yml` (or a section with commented out keys, like
+`ssl`) does not have them all. Pass the **default values of the library** as `$defaults`, so their keys can be set
+too. A variable of the prefixes of the section that matches no key, like a typo, is warned about instead of ignored:
+`Environment variable LIBDB_MYSQL_HOTS matches no key of 'database', ignoring it`.
+
+```php
+private const array DEFAULT_DATABASE_CONFIG = [
+    "type" => "sqlite",
+    "sqlite" => ["file" => "data.sqlite"],
+    "mysql" => ["host" => "127.0.0.1", "port" => 3306, "username" => "root", "password" => "", "schema" => "pmmp",
+                "ssl" => false, "init-commands" => []],
+    "worker-limit" => 1
+];
 ```
 
 ```yaml
-# docker-compose.yml: every plugin uses the same MySQL server, each with its own schema in its config
+# docker-compose.yml: every plugin uses the same MySQL server, each with its own schema
 services:
   lobby:
     environment:
@@ -153,6 +177,7 @@ services:
       LIBDB_MYSQL_HOST: mysql
       LIBDB_MYSQL_USERNAME: pmmp
       LIBDB_MYSQL_PASSWORD_FILE: /run/secrets/mysql-password
+      LIBDB_MYSQL_INITCOMMANDS: '["SET time_zone = ''+00:00''", "SET sql_mode = ''STRICT_ALL_TABLES''"]'
       CHUNKLOADER_DATABASE_MYSQL_SCHEMA: chunkloader   # one plugin can still override a shared value
 ```
 
@@ -160,11 +185,19 @@ For `mysql.host` of the `database` section of ChunkLoader, the reader looks in t
 
 1. `CHUNKLOADER_DATABASE_MYSQL_HOST` (and `..._FILE`)
 2. `LIBDB_MYSQL_HOST` (and `..._FILE`)
-3. the config, then the default
+3. the config, then `$defaults`
 
-`resolve()` converts a variable to the type of the config value (int, float, bool, string, or a list of strings), keeps
-the config value with a warning if it cannot, and keeps other values as they are. Only keys in the config can be set,
-which is fine for libraries like libdb whose default config has every key.
+`resolve()` details:
+
+- A variable is converted to the type of the value (int, float, bool, string, or a list of them). If it cannot be,
+  the config value is kept with a warning that shows neither value, like
+  `'database.mysql.port' (environment variable LIBDB_MYSQL_PORT) must be an integer, keeping the config value`.
+- Values without a variable are kept exactly as they are.
+- Empty entries of a list are skipped with a warning, so `"SET a = 1,"` is one command. Write SQL lists as a JSON
+  array, since SQL often has commas.
+- A section (like `ssl: {ca: ...}`) cannot be set by one variable: setting `LIBDB_MYSQL_SSL` then is warned about.
+  Set its keys instead (`LIBDB_MYSQL_SSL_CA`).
+- `withSharedEnv()` must be called on a section, not the root reader, or the names would include the section name.
 
 -----
 
@@ -179,12 +212,13 @@ All classes are in `kim\present\configreader`.
 | `ConfigReader::fromPlugin(PluginBase $plugin, ?string $envPrefix)`     | Reader of the plugin config that reads environment variables first             |
 | `withEnv(string $prefix, ?array $env = null) : ConfigReader`           | Same values, environment variables first (`$env` replaces `getenv()` in tests) |
 | `withSharedEnv(string $prefix, ?array $env = null) : ConfigReader`     | Also reads variables of a shared prefix, keyed relative to this reader         |
-| `resolve() : array`                                                    | All values with the variables applied, converted to the config types           |
+| `resolve(array $defaults = []) : array`                                | All values with the variables applied, converted to the value types            |
 | `getEnvName(key)`, `getEnvNames(key)`, `getEnv(key) : ?string`         | The plugin variable name of a key, all its names in order, and its value       |
+| `getAppliedEnv() : array<string, string>`                              | The variables applied so far, by the full key they set                         |
 | `int(key, int $default, ?int $min, ?int $max) : int`                   | Integer, also from numeric strings and floats without a fraction               |
 | `float(key, float $default, ?float $min, ?float $max) : float`         | Finite number, also from integers and numeric strings                          |
 | `ticks(key, float $defaultSeconds, int $min = 0, ?int $max) : int`     | Seconds in the config, converted to ticks (rounded up). `$min`/`$max` in ticks |
-| `bool(key, bool $default) : bool`                                      | Boolean, also from `"true"`, `"yes"`, `"on"`, `"false"`, `"no"`, `"off"`       |
+| `bool(key, bool $default) : bool`                                      | Boolean, also from `"true"`, `"yes"`, `"on"`, `"1"`, `"false"`, `"no"`, `"off"`, `"0"` |
 | `string(key, string $default, bool $allowEmpty = false) : string`      | String, also from numbers                                                      |
 | `choice(key, array $choices, string $default) : string`                | One of the choices, ignoring case                                              |
 | `stringList(key, array $default = [], bool $allowEmpty = false)`       | List of strings, invalid entries skipped                                       |
@@ -193,7 +227,7 @@ All classes are in `kim\present\configreader`.
 | `section(key) : ConfigReader`                                          | Reader of a nested section, sharing the warnings                               |
 | `has(key)`, `get(key)`, `getKeys()`, `getAll()`                        | Raw access, e.g. to iterate a map of item names                                |
 | `warn(key, string $message)`                                           | Adds your own warning about a value, with the full key                         |
-| `getWarnings() : list<string>`, `logWarnings(\Logger $logger)`         | The warnings so far; `logWarnings()` logs and clears them                      |
+| `getWarnings() : list<string>`, `logWarnings(\Logger $logger)`         | The warnings so far; `logWarnings()` logs them and the applied variables       |
 | `ConfigReader::secondsToTicks(float $seconds) : int`                   | Seconds to ticks, rounded up so a positive time is never 0 ticks               |
 | `ConfigReader::parseItem(string $name) : ?Item`                        | Item from its name or SNBT, `null` if there is none                            |
 | `ConfigReader::toEnvName(string $key) : string`                        | Key to variable form: `command.max-count` → `COMMAND_MAXCOUNT`                 |
