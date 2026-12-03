@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.0 (2026-12-03)
+
+### ✨ Features
+- `withSharedEnv($prefix)` reads variables of a prefix shared by many plugins, keyed relative to the section, after the
+  variables of the plugin and before the config. A section like the database of libdb can be configured once for all
+  plugins with `LIBDB_MYSQL_HOST` and so on.
+- `resolve()` returns the values with the variables applied, converted to the types of the config values, for
+  libraries that take a config section as an array (`Database::create($plugin, $reader->section("database")->resolve())`).
+- A variable ending in `_FILE` is read from the file it names, like Docker secrets.
+- `getEnvNames()` returns all the variables a key is read from, and warnings name the variable that was read.
+
 ## 1.2.0 (2026-12-03)
 
 ### ✨ Features
