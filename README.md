@@ -126,6 +126,45 @@ services:
   `section()`. Read single values of a map with the key, like `$section->int($name, 0)`.
 - `fromConfig()` and `fromArray()` do not read the environment, so existing plugins behave the same until they move
   to `fromPlugin()`.
+- A variable ending in `_FILE` is read from the file it names (without the trailing line break), like
+  [Docker secrets](https://docs.docker.com/engine/swarm/secrets/): `CHUNKLOADER_COMMAND_NAME_FILE=/run/secrets/name`.
+  The plain variable wins if both are set.
+
+### Shared sections (libdb, libasynql)
+
+A section that many plugins have, like the `database:` section of [libdb](https://github.com/presentkim-pm/libdb), can
+be configured **once for all plugins** with a shared prefix. `withSharedEnv()` adds variables named after the key
+**inside** the section, read after the variables of the plugin and before the config. `resolve()` returns the section
+as an array with the variables applied, converted to the types of the config values, so a strict library gets `3306`
+and not `"3306"`:
+
+```php
+$database = ConfigReader::fromPlugin($this)->section("database")->withSharedEnv("LIBDB")->resolve();
+$this->db = Database::create($this, $database);
+$reader->logWarnings($this->getLogger());
+```
+
+```yaml
+# docker-compose.yml: every plugin uses the same MySQL server, each with its own schema in its config
+services:
+  lobby:
+    environment:
+      LIBDB_TYPE: mysql
+      LIBDB_MYSQL_HOST: mysql
+      LIBDB_MYSQL_USERNAME: pmmp
+      LIBDB_MYSQL_PASSWORD_FILE: /run/secrets/mysql-password
+      CHUNKLOADER_DATABASE_MYSQL_SCHEMA: chunkloader   # one plugin can still override a shared value
+```
+
+For `mysql.host` of the `database` section of ChunkLoader, the reader looks in this order:
+
+1. `CHUNKLOADER_DATABASE_MYSQL_HOST` (and `..._FILE`)
+2. `LIBDB_MYSQL_HOST` (and `..._FILE`)
+3. the config, then the default
+
+`resolve()` converts a variable to the type of the config value (int, float, bool, string, or a list of strings), keeps
+the config value with a warning if it cannot, and keeps other values as they are. Only keys in the config can be set,
+which is fine for libraries like libdb whose default config has every key.
 
 -----
 
@@ -139,7 +178,9 @@ All classes are in `kim\present\configreader`.
 | `ConfigReader::fromArray(array $data, string $path = "")`              | Reader of the given data, `$path` prefixes the keys in warnings                |
 | `ConfigReader::fromPlugin(PluginBase $plugin, ?string $envPrefix)`     | Reader of the plugin config that reads environment variables first             |
 | `withEnv(string $prefix, ?array $env = null) : ConfigReader`           | Same values, environment variables first (`$env` replaces `getenv()` in tests) |
-| `getEnvName(key) : ?string`, `getEnv(key) : ?string`                   | The variable name of a key, and its value if set                               |
+| `withSharedEnv(string $prefix, ?array $env = null) : ConfigReader`     | Also reads variables of a shared prefix, keyed relative to this reader         |
+| `resolve() : array`                                                    | All values with the variables applied, converted to the config types           |
+| `getEnvName(key)`, `getEnvNames(key)`, `getEnv(key) : ?string`         | The plugin variable name of a key, all its names in order, and its value       |
 | `int(key, int $default, ?int $min, ?int $max) : int`                   | Integer, also from numeric strings and floats without a fraction               |
 | `float(key, float $default, ?float $min, ?float $max) : float`         | Finite number, also from integers and numeric strings                          |
 | `ticks(key, float $defaultSeconds, int $min = 0, ?int $max) : int`     | Seconds in the config, converted to ticks (rounded up). `$min`/`$max` in ticks |
