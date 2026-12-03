@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.4.0 (2026-12-03)
+
+### ✨ Features
+- `resolve($defaults)` takes the default values of the library, so variables can set keys an old config does not
+  have, and warns about variables of the prefixes of the section that match no key (like a typo) instead of ignoring
+  them.
+- `logWarnings()` also logs the variables applied (names only, never values), and `getAppliedEnv()` returns them.
+- `bool()` and variables accept `"1"` and `"0"`.
+
+### 🐛 Fixes
+- `resolve()` keeps values without a variable exactly as they are (lists of numbers stayed strings, `{}` became a
+  list), converts list variables to the type of the list entries, and skips empty entries.
+- A warning of `resolve()` never shows the config or variable value, so a password cannot reach the log.
+- A variable set for a section is warned about instead of silently ignored, and `has()`/`get()` never read a section
+  from the environment.
+- A `_FILE` variable whose file cannot be read (or is larger than 1 MiB) throws a `RuntimeException` instead of
+  silently falling back to another value. Setting both the plain and the `_FILE` variable is warned about.
+- Keys with characters other than ASCII are not read from the environment (their names collided), and a prefix must
+  have a letter or digit and only ASCII characters. `fromPlugin()` does not read the environment for such a name.
+- `withSharedEnv()` throws on the root reader, where its names would include the section name.
+- The same warning is only added once, even if a value is read twice.
+- Fixed the README example of shared sections, which used an undefined `$reader`.
+
 ## 1.3.0 (2026-12-03)
 
 ### ✨ Features
