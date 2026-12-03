@@ -87,6 +87,48 @@ Sections share the warnings of the reader they come from, so one `logWarnings()`
 
 -----
 
+## 🐳 Environment variables
+
+A reader made with `ConfigReader::fromPlugin($this)` reads an **environment variable before the config** for every
+value, like the relaxed binding of Spring Boot. Servers that share one config, like Docker containers of a scale-out,
+can change a value per server (or for all of them) without changing the file.
+
+```php
+$reader = ConfigReader::fromPlugin($this);   // = fromConfig($this->getConfig())->withEnv($this->getName())
+```
+
+The name of the variable is the **plugin name** and the **full key** joined with `_`, uppercased, with `.` (and any other
+character that is not a letter, digit or `_`) turned into `_` and `-` removed:
+
+| Plugin      | Key                 | Environment variable           |
+|-------------|---------------------|--------------------------------|
+| ChunkLoader | `update-delay`      | `CHUNKLOADER_UPDATEDELAY`      |
+| ChunkLoader | `command.name`      | `CHUNKLOADER_COMMAND_NAME`     |
+| ChunkLoader | `command.aliases`   | `CHUNKLOADER_COMMAND_ALIASES`  |
+
+```yaml
+# docker-compose.yml
+services:
+  lobby:
+    environment:
+      CHUNKLOADER_UPDATEDELAY: "1.5"
+      CHUNKLOADER_COMMAND_ALIASES: "cl, loader"
+```
+
+- The plugin name prefix keeps the variables of plugins apart, and away from system variables like `PATH`.
+  Pass your own prefix with `fromPlugin($this, "MY_PREFIX")` or `withEnv("MY_PREFIX")` if two plugins share a name.
+- Values are strings, read with the same rules as the config: `"1.5"` is a number, `"yes"`/`"off"` are booleans.
+- A list is separated with commas (`"cl, loader"`), or a JSON array when an entry has a comma, like an SNBT item
+  (`'["{Name:\"minecraft:apple\",Count:3b}", "torch"]'`). An empty variable is an empty list.
+- A bad value falls back to the default like a bad config value, and the warning names the variable:
+  `'update-delay' (environment variable CHUNKLOADER_UPDATEDELAY) must be a number, ...`
+- Variables override values; they do not add keys to `getKeys()`, are not in `getAll()`, and cannot replace a whole
+  `section()`. Read single values of a map with the key, like `$section->int($name, 0)`.
+- `fromConfig()` and `fromArray()` do not read the environment, so existing plugins behave the same until they move
+  to `fromPlugin()`.
+
+-----
+
 ## 📖 API reference
 
 All classes are in `kim\present\configreader`.
@@ -95,6 +137,9 @@ All classes are in `kim\present\configreader`.
 |------------------------------------------------------------------------|--------------------------------------------------------------------------------|
 | `ConfigReader::fromConfig(Config $config)`                             | Reader of all the values of a config                                           |
 | `ConfigReader::fromArray(array $data, string $path = "")`              | Reader of the given data, `$path` prefixes the keys in warnings                |
+| `ConfigReader::fromPlugin(PluginBase $plugin, ?string $envPrefix)`     | Reader of the plugin config that reads environment variables first             |
+| `withEnv(string $prefix, ?array $env = null) : ConfigReader`           | Same values, environment variables first (`$env` replaces `getenv()` in tests) |
+| `getEnvName(key) : ?string`, `getEnv(key) : ?string`                   | The variable name of a key, and its value if set                               |
 | `int(key, int $default, ?int $min, ?int $max) : int`                   | Integer, also from numeric strings and floats without a fraction               |
 | `float(key, float $default, ?float $min, ?float $max) : float`         | Finite number, also from integers and numeric strings                          |
 | `ticks(key, float $defaultSeconds, int $min = 0, ?int $max) : int`     | Seconds in the config, converted to ticks (rounded up). `$min`/`$max` in ticks |
@@ -110,6 +155,7 @@ All classes are in `kim\present\configreader`.
 | `getWarnings() : list<string>`, `logWarnings(\Logger $logger)`         | The warnings so far; `logWarnings()` logs and clears them                      |
 | `ConfigReader::secondsToTicks(float $seconds) : int`                   | Seconds to ticks, rounded up so a positive time is never 0 ticks               |
 | `ConfigReader::parseItem(string $name) : ?Item`                        | Item from its name or SNBT, `null` if there is none                            |
+| `ConfigReader::toEnvName(string $key) : string`                        | Key to variable form: `command.max-count` → `COMMAND_MAXCOUNT`                 |
 
 An item value that starts with `{` is read as SNBT with
 [`SnbtItemSerializer`](https://github.com/presentkim-pm/item-serialize-utils), so the count, custom name, lore and
