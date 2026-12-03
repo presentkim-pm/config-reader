@@ -181,7 +181,7 @@ final class ConfigReaderTest extends TestCase{
         self::assertSame(["d"], $reader->stringList("c", ["d"]));
         self::assertSame(1, $reader->int("n", 1));
         self::assertSame([
-            "'c' (environment variable P_C) must be a JSON array or values separated with commas, using the default value",
+            "'c' (environment variable P_C) must be a JSON array or values separated with commas, ignoring it",
             "'n' (environment variable P_N) must be an integer, using the default value (1)"
         ], $reader->getWarnings());
     }
@@ -222,7 +222,7 @@ final class ConfigReaderTest extends TestCase{
             "socket" => null,
             "mysql" => ["host" => "127.0.0.1", "port" => 3306, "init-commands" => ["SET a = 1"]],
             "maps" => [["a" => 1]]
-        ])->withSharedEnv("LIBDB", [
+        ], "database")->withSharedEnv("LIBDB", [
             "LIBDB_TYPE" => "mysql",
             "LIBDB_WORKERLIMIT" => "4",
             "LIBDB_RATIO" => "1.5",
@@ -249,17 +249,90 @@ final class ConfigReaderTest extends TestCase{
         self::assertIsString($file);
         file_put_contents($file, "secret\n");
         try{
-            $reader = ConfigReader::fromArray(["password" => "", "other" => "x"])->withEnv("p", [
+            $reader = ConfigReader::fromArray(["password" => "", "user" => "", "other" => "x"])->withEnv("p", [
                 "P_PASSWORD_FILE" => $file,
+                "P_USER" => "a",
+                "P_USER_FILE" => $file,
                 "P_OTHER_FILE" => $file . ".missing"
             ]);
             self::assertSame("secret", $reader->string("password", "", allowEmpty: true));
-            self::assertSame("x", $reader->string("other", ""));
-            self::assertSame("x", $reader->string("other", ""));
-            self::assertSame(["Environment variable P_OTHER_FILE names a file that cannot be read ($file.missing), ignoring it"], $reader->getWarnings());
-            self::assertSame(["password" => "secret", "other" => "x"], $reader->resolve());
+            self::assertSame("a", $reader->string("user", ""));
+            self::assertSame(["Environment variables P_USER and P_USER_FILE are both set, using P_USER"], $reader->getWarnings());
+            $this->expectException(\RuntimeException::class);
+            $reader->string("other", "");
         }finally{
             unlink($file);
         }
+    }
+
+    public function testResolveKeepsValuesWithoutEnv() : void{
+        $data = ["ports" => [25565, 19132], "ssl" => [], "init" => ["SET a = 1"], "on" => true];
+        self::assertSame($data, ConfigReader::fromArray($data, "db")->withEnv("p", [])->resolve());
+    }
+
+    public function testResolveDefaultsAndUnknownEnv() : void{
+        $reader = ConfigReader::fromArray(["type" => "sqlite"], "database")->withEnv("Chunk", [
+            "CHUNK_DATABASE_MYSQL_SCHEMA" => "chunks",
+            "CHUNK_DATABASE_TYPO" => "x",
+            "CHUNK_OTHER" => "y",
+            "LIBDB_TYPE" => "mysql",
+            "LIBDB_MYSQL_HOST" => "db",
+            "LIBDB_MYSQL_PORT" => "3307",
+            "LIBDB_MYSQL_SSL" => "on",
+            "LIBDB_MYSQL_INITCOMMANDS" => "SET a = 1,",
+            "LIBDB_WORKERLIMIT" => "1",
+            "LIBDB_MYSQL_TYPO_FILE" => "/nope"
+        ])->withSharedEnv("LibDB");
+        self::assertSame([
+            "type" => "mysql",
+            "mysql" => ["host" => "db", "port" => 3307, "schema" => "chunks", "ssl" => true, "init-commands" => ["SET a = 1"]]
+        ], $reader->resolve([
+            "type" => "sqlite",
+            "mysql" => ["host" => "127.0.0.1", "port" => 3306, "schema" => "pmmp", "ssl" => false, "init-commands" => []]
+        ]));
+        self::assertSame([
+            "'database.mysql.init-commands' (environment variable LIBDB_MYSQL_INITCOMMANDS) has an empty or invalid entry at 1, skipping it",
+            "Environment variable CHUNK_DATABASE_TYPO matches no key of 'database', ignoring it",
+            "Environment variable LIBDB_WORKERLIMIT matches no key of 'database', ignoring it",
+            "Environment variable LIBDB_MYSQL_TYPO_FILE matches no key of 'database', ignoring it"
+        ], $reader->getWarnings());
+        self::assertSame("LIBDB_MYSQL_HOST", $reader->getAppliedEnv()["database.mysql.host"]);
+        self::assertSame("CHUNK_DATABASE_MYSQL_SCHEMA", $reader->getAppliedEnv()["database.mysql.schema"]);
+    }
+
+    public function testResolveDoesNotLeakValues() : void{
+        $reader = ConfigReader::fromArray(["password" => 123456, "ssl" => ["ca" => "a"]], "db")->withSharedEnv("S", [
+            "S_PASSWORD" => "s3cr3t",
+            "S_SSL" => "false"
+        ]);
+        self::assertSame(["password" => 123456, "ssl" => ["ca" => "a"]], $reader->resolve());
+        self::assertSame([
+            "'db.password' (environment variable S_PASSWORD) must be an integer, keeping the config value",
+            "'db.ssl' (environment variable S_SSL) is a section and cannot be set by an environment variable, set its keys instead"
+        ], $reader->getWarnings());
+        self::assertSame([], $reader->getAppliedEnv());
+    }
+
+    public function testEnvNamesAreSafe() : void{
+        $reader = ConfigReader::fromArray(["상점" => "a", "a" => ["b" => 1]])->withEnv("p", ["P_" => "x", "P___" => "y"]);
+        self::assertSame([], $reader->getEnvNames("상점"));
+        self::assertSame([], $reader->getEnvNames(""));
+        self::assertSame("a", $reader->string("상점", ""));
+        self::assertTrue($reader->has("a"));
+        $this->expectException(\InvalidArgumentException::class);
+        $reader->withSharedEnv("S");
+    }
+
+    public function testEnvPrefixMustBeAscii() : void{
+        $this->expectException(\InvalidArgumentException::class);
+        ConfigReader::fromArray([])->withEnv("상점");
+    }
+
+    public function testBoolAcceptsDigitsAndWarningsAreUnique() : void{
+        $reader = ConfigReader::fromArray(["a" => false, "n" => 1])->withEnv("p", ["P_A" => "1", "P_N" => "x"]);
+        self::assertTrue($reader->bool("a", false));
+        self::assertSame(1, $reader->int("n", 1));
+        self::assertSame(1, $reader->int("n", 1));
+        self::assertCount(1, $reader->getWarnings());
     }
 }
