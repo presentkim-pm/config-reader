@@ -48,23 +48,34 @@ use pocketmine\utils\Config;
  * before the config, like the relaxed binding of Spring Boot: the value of "command.max-count" of a plugin named
  * "ChunkLoader" is read from CHUNKLOADER_COMMAND_MAXCOUNT first, so servers that share a config (like Docker
  * containers of a scale-out) can change a value without changing the file.
+ * A section that many plugins share, like the database of libdb, can also read variables of a shared prefix with
+ * {@see ConfigReader::withSharedEnv()}, and {@see ConfigReader::resolve()} returns it as an array for the library.
+ * A variable ending in "_FILE" is read from the file it names, like Docker secrets.
  */
 final class ConfigReader{
 
     public const int TICKS_PER_SECOND = 20;
 
+    public const string FILE_SUFFIX = "_FILE";
+
     /**
-     * @param array<array-key, mixed>      $data
-     * @param \ArrayObject<int, string>    $warnings
-     * @param string|null                  $envPrefix the environment variable prefix, null to not read the environment
-     * @param array<string, string>|null   $env       the environment variables, null to read them with getenv()
+     * @param array<array-key, mixed>              $data
+     * @param \ArrayObject<int, string>            $warnings
+     * @param string|null                          $envPrefix    the variable prefix of this plugin, null for none
+     * @param string|null                          $sharedPrefix the shared variable prefix, null for none
+     * @param string                               $sharedRoot   the path that keys of shared variables are relative to
+     * @param array<string, string>|null           $env          the variables, null to read them with getenv()
+     * @param \ArrayObject<string, string|null>|null $files      the contents of "_FILE" variables read so far
      */
     private function __construct(
         private readonly array $data,
         private readonly string $path,
         private readonly \ArrayObject $warnings,
         private readonly ?string $envPrefix = null,
-        private readonly ?array $env = null
+        private readonly ?string $sharedPrefix = null,
+        private readonly string $sharedRoot = "",
+        private readonly ?array $env = null,
+        private readonly ?\ArrayObject $files = null
     ){}
 
     /** Creates a reader of all the values of the given config. */
@@ -153,7 +164,29 @@ final class ConfigReader{
         if($prefix === ""){
             throw new \InvalidArgumentException("Environment variable prefix must not be empty");
         }
-        return new self($this->data, $this->path, $this->warnings, $prefix, $env);
+        return new self($this->data, $this->path, $this->warnings, $prefix, $this->sharedPrefix, $this->sharedRoot, $env ?? $this->env, new \ArrayObject());
+    }
+
+    /**
+     * Returns a reader of the same values that also reads variables of a prefix shared by many plugins, after the
+     * variables of the plugin and before the config, sharing the warnings.
+     *
+     * The keys of shared variables are relative to this reader, so a section that many plugins have, like the
+     * database of libdb, is configured once for all of them:
+     * `$reader->section("database")->withSharedEnv("LIBDB")` reads "mysql.host" from CHUNKLOADER_DATABASE_MYSQL_HOST,
+     * then LIBDB_MYSQL_HOST, then the config.
+     *
+     * @param string                     $prefix the shared prefix, like the name of the library
+     * @param array<string, string>|null $env    the variables, null to keep those of this reader (for tests)
+     *
+     * @throws \InvalidArgumentException if the prefix is empty
+     */
+    public function withSharedEnv(string $prefix, ?array $env = null) : self{
+        $prefix = self::toEnvName($prefix);
+        if($prefix === ""){
+            throw new \InvalidArgumentException("Environment variable prefix must not be empty");
+        }
+        return new self($this->data, $this->path, $this->warnings, $this->envPrefix, $prefix, $this->path, $env ?? $this->env, new \ArrayObject());
     }
 
     /**
@@ -166,11 +199,31 @@ final class ConfigReader{
     }
 
     /**
-     * Returns the name of the environment variable of the given key, null if this reader does not read the
-     * environment.
+     * Returns the name of the plugin environment variable of the given key, null if this reader does not read the
+     * environment of the plugin. See {@see ConfigReader::getEnvNames()} for all the variables a key is read from.
      */
     public function getEnvName(string $key) : ?string{
         return $this->envPrefix === null ? null : $this->envPrefix . "_" . self::toEnvName($this->getFullKey($key));
+    }
+
+    /**
+     * Returns the names of the environment variables of the given key, in the order they are read: the plugin
+     * variable, then the shared variable. Each is also read from the file named by the variable with "_FILE".
+     *
+     * @return list<string>
+     */
+    public function getEnvNames(string $key) : array{
+        $names = [];
+        $name = $this->getEnvName($key);
+        if($name !== null){
+            $names[] = $name;
+        }
+        if($this->sharedPrefix !== null){
+            $fullKey = $this->getFullKey($key);
+            $relative = $this->sharedRoot === "" ? $fullKey : substr($fullKey, strlen($this->sharedRoot) + 1);
+            $names[] = $this->sharedPrefix . "_" . self::toEnvName($relative);
+        }
+        return $names;
     }
 
     /** Returns the key of this reader in the whole config, "" for the root. */
@@ -198,15 +251,59 @@ final class ConfigReader{
      * read the environment.
      */
     public function getEnv(string $key) : ?string{
-        $name = $this->getEnvName($key);
-        if($name === null){
-            return null;
+        return $this->findEnv($key)[1] ?? null;
+    }
+
+    /**
+     * Returns the name of the variable the given key is read from, with "_FILE" if it is read from a file, and
+     * its value, null if no variable of the key is set.
+     *
+     * @return array{string, string}|null
+     */
+    private function findEnv(string $key) : ?array{
+        foreach($this->getEnvNames($key) as $name){
+            $value = $this->readEnv($name);
+            if($value !== null){
+                return [$name, $value];
+            }
+            $file = $this->readEnv($name . self::FILE_SUFFIX);
+            if($file !== null){
+                $value = $this->readEnvFile($name . self::FILE_SUFFIX, $file);
+                if($value !== null){
+                    return [$name . self::FILE_SUFFIX, $value];
+                }
+            }
         }
+        return null;
+    }
+
+    private function readEnv(string $name) : ?string{
         if($this->env !== null){
             return $this->env[$name] ?? null;
         }
         $value = getenv($name);
         return is_string($value) ? $value : null;
+    }
+
+    /**
+     * Reads the file of a "_FILE" variable without its trailing line break, once per reader. A file that cannot
+     * be read is warned about once and ignored.
+     */
+    private function readEnvFile(string $name, string $file) : ?string{
+        if($this->files !== null && $this->files->offsetExists($name)){
+            return $this->files[$name];
+        }
+        $content = is_file($file) ? @file_get_contents($file) : false;
+        if($content === false){
+            $this->warnings[] = "Environment variable $name names a file that cannot be read ($file), ignoring it";
+            $content = null;
+        }else{
+            $content = rtrim($content, "\r\n");
+        }
+        if($this->files !== null){
+            $this->files[$name] = $content;
+        }
+        return $content;
     }
 
     /**
@@ -237,7 +334,56 @@ final class ConfigReader{
         if($value !== null && !is_array($value)){
             $this->warn($key, "must be a section of keys and values, ignoring it");
         }
-        return new self(is_array($value) ? $value : [], $this->getFullKey($key), $this->warnings, $this->envPrefix, $this->env);
+        return new self(is_array($value) ? $value : [], $this->getFullKey($key), $this->warnings, $this->envPrefix, $this->sharedPrefix, $this->sharedRoot, $this->env, $this->files);
+    }
+
+    /**
+     * Returns the values of this reader with the environment variables applied, for a library that takes a config
+     * section as an array, like `Database::create($plugin, $reader->section("database")->resolve())`.
+     *
+     * A variable is converted to the type of the value in the config (int, float, bool, string, or a list of
+     * strings), so a strict library gets 3306 and not "3306". A variable that cannot be converted keeps the value of
+     * the config, with a warning. Sections are resolved too, and other values are kept as they are.
+     *
+     * @return array<array-key, mixed>
+     */
+    public function resolve() : array{
+        $resolved = [];
+        foreach($this->data as $index => $value){
+            $key = (string) $index;
+            $list = is_array($value) ? self::toStringList($value) : null;
+            $resolved[$index] = match(true){
+                $list !== null => $this->stringList($key, $list, allowEmpty: true),
+                is_array($value) => $this->section($key)->resolve(),
+                is_int($value) => $this->int($key, $value),
+                is_float($value) => $this->float($key, $value),
+                is_bool($value) => $this->bool($key, $value),
+                is_string($value), $value === null => $this->getEnv($key) ?? $value,
+                default => $value
+            };
+        }
+        return $resolved;
+    }
+
+    /**
+     * Returns the given list of strings and numbers as strings, null if it is not such a list (or it is a map).
+     *
+     * @param array<array-key, mixed> $value
+     *
+     * @return list<string>|null
+     */
+    private static function toStringList(array $value) : ?array{
+        if(!array_is_list($value)){
+            return null;
+        }
+        $list = [];
+        foreach($value as $entry){
+            if(!is_string($entry) && !is_int($entry) && !is_float($entry)){
+                return null;
+            }
+            $list[] = (string) $entry;
+        }
+        return $list;
     }
 
     /**
@@ -449,7 +595,8 @@ final class ConfigReader{
      * @param string $message the message after the key, like "must be an even number"
      */
     public function warn(string $key, string $message) : void{
-        $source = $this->getEnv($key) !== null ? " (environment variable " . $this->getEnvName($key) . ")" : "";
+        $env = $this->findEnv($key);
+        $source = $env !== null ? " (environment variable " . $env[0] . ")" : "";
         $this->warnings[] = "'" . $this->getFullKey($key) . "'" . $source . " " . $message;
     }
 

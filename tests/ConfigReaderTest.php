@@ -193,4 +193,73 @@ final class ConfigReaderTest extends TestCase{
         $this->expectException(\InvalidArgumentException::class);
         $reader->withEnv("-");
     }
+
+    public function testSharedEnv() : void{
+        $reader = ConfigReader::fromArray([
+            "database" => ["type" => "sqlite", "mysql" => ["host" => "127.0.0.1", "port" => 3306, "schema" => "a"]]
+        ])->withEnv("ChunkLoader", [
+            "CHUNKLOADER_DATABASE_MYSQL_SCHEMA" => "chunks",
+            "LIBDB_TYPE" => "mysql",
+            "LIBDB_MYSQL_HOST" => "db",
+            "LIBDB_MYSQL_SCHEMA" => "shared",
+            "LIBDB_MYSQL_PORT" => "many"
+        ]);
+        $mysql = $reader->section("database")->withSharedEnv("libdb")->section("mysql");
+        self::assertSame(["CHUNKLOADER_DATABASE_MYSQL_HOST", "LIBDB_MYSQL_HOST"], $mysql->getEnvNames("host"));
+        self::assertSame("db", $mysql->string("host", ""));
+        self::assertSame("chunks", $mysql->string("schema", ""));
+        self::assertSame(3306, $mysql->int("port", 3306));
+        self::assertSame(["'database.mysql.port' (environment variable LIBDB_MYSQL_PORT) must be an integer, using the default value (3306)"], $reader->getWarnings());
+        self::assertSame(["CHUNKLOADER_DATABASE_TYPE"], $reader->section("database")->getEnvNames("type"));
+    }
+
+    public function testResolveConvertsToConfigTypes() : void{
+        $reader = ConfigReader::fromArray([
+            "type" => "sqlite",
+            "worker-limit" => 1,
+            "ratio" => 0.5,
+            "debug" => false,
+            "socket" => null,
+            "mysql" => ["host" => "127.0.0.1", "port" => 3306, "init-commands" => ["SET a = 1"]],
+            "maps" => [["a" => 1]]
+        ])->withSharedEnv("LIBDB", [
+            "LIBDB_TYPE" => "mysql",
+            "LIBDB_WORKERLIMIT" => "4",
+            "LIBDB_RATIO" => "1.5",
+            "LIBDB_DEBUG" => "on",
+            "LIBDB_SOCKET" => "/run/mysqld.sock",
+            "LIBDB_MYSQL_PORT" => "3307",
+            "LIBDB_MYSQL_INITCOMMANDS" => '["SET a = 2", "SET b = 3"]',
+            "LIBDB_MAPS_0_A" => "2"
+        ]);
+        self::assertSame([
+            "type" => "mysql",
+            "worker-limit" => 4,
+            "ratio" => 1.5,
+            "debug" => true,
+            "socket" => "/run/mysqld.sock",
+            "mysql" => ["host" => "127.0.0.1", "port" => 3307, "init-commands" => ["SET a = 2", "SET b = 3"]],
+            "maps" => [["a" => 2]]
+        ], $reader->resolve());
+        self::assertSame([], $reader->getWarnings());
+    }
+
+    public function testEnvFile() : void{
+        $file = tempnam(sys_get_temp_dir(), "config-reader");
+        self::assertIsString($file);
+        file_put_contents($file, "secret\n");
+        try{
+            $reader = ConfigReader::fromArray(["password" => "", "other" => "x"])->withEnv("p", [
+                "P_PASSWORD_FILE" => $file,
+                "P_OTHER_FILE" => $file . ".missing"
+            ]);
+            self::assertSame("secret", $reader->string("password", "", allowEmpty: true));
+            self::assertSame("x", $reader->string("other", ""));
+            self::assertSame("x", $reader->string("other", ""));
+            self::assertSame(["Environment variable P_OTHER_FILE names a file that cannot be read ($file.missing), ignoring it"], $reader->getWarnings());
+            self::assertSame(["password" => "secret", "other" => "x"], $reader->resolve());
+        }finally{
+            unlink($file);
+        }
+    }
 }
