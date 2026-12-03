@@ -49,7 +49,7 @@ final class EnvContext{
         public readonly string $sharedRoot,
         private readonly ?array $env,
         private readonly \ArrayObject $files,
-        public readonly \ArrayObject $applied
+        private readonly \ArrayObject $applied
     ){}
 
     /** @param array<string, string>|null $env */
@@ -65,6 +65,34 @@ final class EnvContext{
     /** @param array<string, string>|null $env null to keep the variables of this context */
     public function withShared(string $prefix, string $root, ?array $env) : self{
         return new self($this->prefix, $prefix, $root, $env ?? $this->env, $this->files, $this->applied);
+    }
+
+    /** Records that the given variable set the given full key. */
+    public function apply(string $fullKey, string $name) : void{
+        $this->applied->offsetSet($fullKey, $name);
+    }
+
+    /** Forgets that a variable set the given full key, when its value is not used. */
+    public function unapply(string $fullKey) : void{
+        $this->applied->offsetUnset($fullKey);
+    }
+
+    /** Returns the name of the variable that set the given full key, null if none. */
+    public function getApplied(string $fullKey) : ?string{
+        return $this->applied->offsetExists($fullKey) ? $this->applied->offsetGet($fullKey) : null;
+    }
+
+    /**
+     * Returns the variables applied so far, by the full key they set.
+     *
+     * @return array<string, string>
+     */
+    public function getAllApplied() : array{
+        return $this->applied->getArrayCopy();
+    }
+
+    public function clearApplied() : void{
+        $this->applied->exchangeArray([]);
     }
 
     /** Returns the value of the given variable, null if it is not set. */

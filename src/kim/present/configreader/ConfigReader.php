@@ -257,7 +257,7 @@ final class ConfigReader{
      * @return array<string, string>
      */
     public function getAppliedEnv() : array{
-        return $this->env?->applied->getArrayCopy() ?? [];
+        return $this->env?->getAllApplied() ?? [];
     }
 
     /** Returns the key of this reader in the whole config, "" for the root. */
@@ -313,12 +313,12 @@ final class ConfigReader{
                 if($file !== null){
                     $this->addWarning("Environment variables $name and $name" . self::FILE_SUFFIX . " are both set, using $name");
                 }
-                $this->env->applied[$this->getFullKey($key)] = $name;
+                $this->env->apply($this->getFullKey($key), $name);
                 return [$name, $value];
             }
             if($file !== null){
                 $value = $this->env->readFile($name . self::FILE_SUFFIX, $file);
-                $this->env->applied[$this->getFullKey($key)] = $name . self::FILE_SUFFIX;
+                $this->env->apply($this->getFullKey($key), $name . self::FILE_SUFFIX);
                 return [$name . self::FILE_SUFFIX, $value];
             }
         }
@@ -468,7 +468,7 @@ final class ConfigReader{
 
     /** Forgets that the variable of the given key was applied, when its value is not used. */
     private function unapply(string $key) : void{
-        $this->env?->applied->offsetUnset($this->getFullKey($key));
+        $this->env?->unapply($this->getFullKey($key));
     }
 
     /** Converts a string to the type of the given value, null if it cannot. */
@@ -739,7 +739,7 @@ final class ConfigReader{
      * @param string $message the message after the key, like "must be an even number"
      */
     public function warn(string $key, string $message) : void{
-        $name = $this->env?->applied[$this->getFullKey($key)] ?? null;
+        $name = $this->env?->getApplied($this->getFullKey($key));
         $source = $name !== null ? " (environment variable " . $name . ")" : "";
         $this->addWarning("'" . $this->getFullKey($key) . "'" . $source . " " . $message);
     }
@@ -766,10 +766,10 @@ final class ConfigReader{
      */
     public function logWarnings(\Logger $logger) : void{
         if($this->env !== null){
-            foreach($this->env->applied as $key => $name){
+            foreach($this->env->getAllApplied() as $key => $name){
                 $logger->info("'$key' is set by environment variable $name");
             }
-            $this->env->applied->exchangeArray([]);
+            $this->env->clearApplied();
         }
         foreach($this->warnings as $warning){
             $logger->warning($warning);
